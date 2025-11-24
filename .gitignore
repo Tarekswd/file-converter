@@ -1,0 +1,54 @@
+# ---------------------------
+# Node
+# ---------------------------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ---------------------------
+# Environment Files
+# ---------------------------
+.env
+.env.*
+!.env.example
+!/backend/.env.example
+!/frontend/.env.example
+
+# ---------------------------
+# Build Output
+# ---------------------------
+dist/
+build/
+frontend/dist/
+backend/dist/
+
+# ---------------------------
+# Logs
+# ---------------------------
+*.log
+logs/
+*.pid
+*.seed
+*.pid.lock
+
+# ---------------------------
+# IDE & OS Files
+# ---------------------------
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---------------------------
+# Docker
+# ---------------------------
+docker-data/
+*.tar
+
+# ---------------------------
+# Temporary Files
+# ---------------------------
+temp/
+tmp/
