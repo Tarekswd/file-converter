@@ -5,7 +5,7 @@ export class AddConversionsTable1710001111111 implements MigrationInterface {
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
-      CREATE TABLE "conversions" (
+      CREATE TABLE IF NOT EXISTS "conversions" (
         "id" SERIAL NOT NULL,
         "originalName" character varying NOT NULL,
         "sourceMime" character varying,
@@ -17,21 +17,14 @@ export class AddConversionsTable1710001111111 implements MigrationInterface {
         "failureReason" text,
         "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
         "userId" integer,
-        CONSTRAINT "PK_conversions_id" PRIMARY KEY ("id")
+        CONSTRAINT "PK_conversions_id" PRIMARY KEY ("id"),
+        CONSTRAINT "FK_conversions_user" FOREIGN KEY ("userId")
+          REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE NO ACTION
       )
-    `);
-    await queryRunner.query(`
-      ALTER TABLE "conversions"
-      ADD CONSTRAINT "FK_conversions_user"
-      FOREIGN KEY ("userId") REFERENCES "users"("id")
-      ON DELETE SET NULL ON UPDATE NO ACTION
     `);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TABLE "conversions" DROP CONSTRAINT "FK_conversions_user"`
-    );
     await queryRunner.query(`DROP TABLE "conversions"`);
   }
 }

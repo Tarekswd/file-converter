@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
@@ -22,7 +22,7 @@ export class UsersService {
   async createUser(email: string, password: string): Promise<User> {
     const existing = await this.findByEmail(email);
     if (existing) {
-      throw new Error('Email already registered');
+      throw new ConflictException('Email already registered');
     }
 
     const passwordHash = await bcrypt.hash(password, 10);

@@ -1,12 +1,11 @@
 import {
   Injectable,
-  UnauthorizedException,
-  ConflictException
+  UnauthorizedException
 } from '@nestjs/common';
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { User, UserPlan } from '../users/user.entity';
+import { User } from '../users/user.entity';
 import { from } from 'rxjs';
 
 @Injectable()
@@ -35,21 +34,16 @@ export class AuthService {
     const payload = this.buildPayload(user);
     return {
       access_token: this.jwt.sign(payload),
-      user: { email: user.email}
+      user: { email: user.email, plan: user.plan }
     };
   }
 
   async register(email: string, password: string) {
-    try {
-      const user = await this.users.createUser(email, password);
-      const payload = this.buildPayload(user);
-      return {
-        access_token: this.jwt.sign(payload),
-        user: { email: user.email }
-      };
-    } catch (e: any) {
-      throw new ConflictException(e.message || 'Cannot register');
-    }
+    const user = await this.users.createUser(email, password);
+    return {
+      access_token: this.jwt.sign(this.buildPayload(user)),
+      user: { email: user.email, plan: user.plan }
+    };
   }
 
   login$(email: string, password: string) {

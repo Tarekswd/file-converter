@@ -4,6 +4,9 @@ import { Field, ObjectType } from '@nestjs/graphql';
 export class UserType {
   @Field()
   email!: string;
+
+  @Field()
+  plan!: string;
 }
 
 @ObjectType()

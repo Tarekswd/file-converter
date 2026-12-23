@@ -26,7 +26,8 @@ import { BillingModule } from './billing/billing.module';
         password:String(process.env.DB_PASSWORD),
         database: process.env.DB_NAME,
         autoLoadEntities: true,
-        synchronize: true
+        migrations: [__dirname + '/migrations/*{.ts,.js}'],
+        migrationsRun: true
       })
     }),
 

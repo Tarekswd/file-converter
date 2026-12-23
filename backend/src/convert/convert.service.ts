@@ -1,13 +1,16 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ServiceUnavailableException
+} from '@nestjs/common';
 import sharp from 'sharp';
 import PDFDocument from 'pdfkit';
 import { PDFDocument as PdfLibDoc, rgb } from 'pdf-lib';
-import * as fs from 'fs';
 import { promises as fsp } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { spawn } from 'child_process';
+import { pathToFileURL } from 'url';
 import {
   from,
   Observable,
@@ -24,10 +27,27 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Conversion } from './conversion.entity';
 
-const execAsync = promisify(exec);
+// shortcut: counted per server process, use a job queue when running several instances
+const MAX_ACTIVE_CONVERSIONS = 2;
+const MAX_TEXT_BYTES = 1024 * 1024;
+const IMAGE_INPUTS = ['jpeg', 'png', 'webp', 'gif', 'tiff', 'heif'];
+// Uploaded documents must not load outside addresses or local files, run macros, or start embedded objects.
+const SOFFICE_SETTINGS = `<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+${['BlockUntrustedRefererLinks', 'DisableMacrosExecution', 'DisableActiveContent']
+  .map(
+    (name) =>
+      `<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="${name}" oor:op="fuse"><value>true</value></prop></item>`
+  )
+  .join('\n')}
+</oor:items>
+`;
+const OLE_MAGIC = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 
 @Injectable()
 export class ConvertService {
+  private active = 0;
+
   constructor(
     @InjectRepository(Conversion)
     private readonly convRepo: Repository<Conversion>
@@ -43,20 +63,22 @@ export class ConvertService {
       return throwError(() => new BadRequestException('No file uploaded'));
     }
 
+    if (this.active >= MAX_ACTIVE_CONVERSIONS) {
+      return throwError(
+        () =>
+          new ServiceUnavailableException(
+            'Too many conversions are running. Try again in a moment.'
+          )
+      );
+    }
+
     const start = Date.now();
     const originalName = file.originalname;
     const baseName =
       originalName.split('.').slice(0, -1).join('.') || 'converted';
-    const ext = originalName.split('.').pop()?.toLowerCase();
-    const isFree = (mode || 'free').toLowerCase() === 'free';
-    targetFormat = targetFormat.toLowerCase();
+    const isFree = mode !== 'paid';
 
-    const isWordLike =
-      file.mimetype ===
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-      file.mimetype === 'application/msword' ||
-      ext === 'docx' ||
-      ext === 'doc';
+    const wordType = this.detectWordType(file.buffer);
 
     let pipeline$: Observable<{
       buffer: Buffer;
@@ -65,8 +87,8 @@ export class ConvertService {
     }>;
 
     // DOC/DOCX -> PDF via LibreOffice
-    if (isWordLike && targetFormat === 'pdf') {
-      pipeline$ = this.convertDocxToPdf$(file, baseName, ext || 'docx').pipe(
+    if (wordType && targetFormat === 'pdf') {
+      pipeline$ = this.convertDocxToPdf$(file, baseName, wordType).pipe(
         switchMap((result) => {
           if (!isFree) return of(result);
           return from(this.applyWatermarkToPdf(result.buffer)).pipe(
@@ -76,7 +98,7 @@ export class ConvertService {
       );
     }
     // Image -> image (jpeg/png/webp) via sharp
-    else if (file.mimetype.startsWith('image/')) {
+    else if (targetFormat !== 'pdf') {
       pipeline$ = from(this.convertImage(file.buffer, targetFormat)).pipe(
         switchMap(({ buffer }) => {
           const mimeType = this.getImageMime(targetFormat);
@@ -98,8 +120,13 @@ export class ConvertService {
       );
     }
     // TXT -> PDF via pdfkit
-    else if (file.mimetype === 'text/plain' && targetFormat === 'pdf') {
-      pipeline$ = from(this.convertTextToPdf(file.buffer, baseName)).pipe(
+    else if (file.mimetype === 'text/plain' && !file.buffer.includes(0)) {
+      if (file.buffer.length > MAX_TEXT_BYTES) {
+        return throwError(
+          () => new BadRequestException('Text files can be at most 1 MB')
+        );
+      }
+      pipeline$ = from(this.convertTextToPdf(file.buffer)).pipe(
         switchMap((buffer) => {
           if (!isFree) {
             return of({
@@ -126,6 +153,7 @@ export class ConvertService {
       );
     }
 
+    this.active++;
     // Log conversions (success/failure) into DB
     return pipeline$.pipe(
       switchMap(async (result) => {
@@ -152,8 +180,22 @@ export class ConvertService {
           failureReason: err?.message || 'Unknown error'
         });
         throw err;
+      }),
+      finalize(() => {
+        this.active--;
       })
     );
+  }
+
+  // Trusts the content, not the name or mimetype, because LibreOffice opens many riskier formats.
+  private detectWordType(buffer: Buffer): 'doc' | 'docx' | null {
+    if (buffer.subarray(0, 2).toString() === 'PK') {
+      return buffer.includes('word/document') ? 'docx' : null;
+    }
+    return buffer.subarray(0, 8).equals(OLE_MAGIC) &&
+      buffer.includes('WordDocument', 0, 'utf16le')
+      ? 'doc'
+      : null;
   }
 
   private async logConversion(options: {
@@ -168,7 +210,7 @@ export class ConvertService {
     const conv = this.convRepo.create({
       originalName: options.file.originalname,
       sourceMime: options.file.mimetype || null,
-      targetFormat: options.targetFormat.toLowerCase(),
+      targetFormat: options.targetFormat,
       mode: (options.mode || 'free') as any,
       sizeBytes: options.file.size ?? null,
       durationMs: options.durationMs ?? null,
@@ -183,7 +225,7 @@ export class ConvertService {
   private convertDocxToPdf$(
     file: Express.Multer.File,
     baseName: string,
-    extension: string
+    extension: 'doc' | 'docx'
   ): Observable<{ buffer: Buffer; mimeType: string; filename: string }> {
     let tmpDir: string;
     const mkdtempPath = path.join(os.tmpdir(), 'convert-');
@@ -191,15 +233,26 @@ export class ConvertService {
     return from(fsp.mkdtemp(mkdtempPath)).pipe(
       switchMap((dir) => {
         tmpDir = dir;
-        const inputName = `input.${extension || 'docx'}`;
+        const inputName = `input.${extension}`;
         const inputPath = path.join(tmpDir, inputName);
         const outputPdfPath = path.join(tmpDir, 'input.pdf');
+        // Own profile per run: LibreOffice cannot share one between simultaneous conversions.
+        const profileDir = path.join(tmpDir, 'profile');
 
-        return from(fsp.writeFile(inputPath, file.buffer)).pipe(
+        return from(this.writeSofficeFiles(profileDir, inputPath, file.buffer)).pipe(
           switchMap(() => {
-            const sofficePath = process.env.LIBREOFFICE_PATH || 'soffice';
-            const cmd = `"${sofficePath}" --headless --convert-to pdf --outdir "${tmpDir}" "${inputPath}"`;
-            return from(execAsync(cmd));
+            const profile = pathToFileURL(profileDir);
+            return from(
+              this.runSoffice([
+                `-env:UserInstallation=${profile}`,
+                '--headless',
+                '--convert-to',
+                'pdf',
+                '--outdir',
+                tmpDir,
+                inputPath
+              ])
+            );
           }),
           switchMap(() => from(fsp.readFile(outputPdfPath))),
           map((pdfBuffer: Buffer) => ({
@@ -226,10 +279,49 @@ export class ConvertService {
     );
   }
 
+  private async writeSofficeFiles(profileDir: string, inputPath: string, content: Buffer) {
+    const userDir = path.join(profileDir, 'user');
+    await fsp.mkdir(userDir, { recursive: true });
+    await fsp.writeFile(path.join(userDir, 'registrymodifications.xcu'), SOFFICE_SETTINGS);
+    await fsp.writeFile(inputPath, content);
+  }
+
+  private runSoffice(args: string[]): Promise<void> {
+    const isWindows = process.platform === 'win32';
+    return new Promise((resolve, reject) => {
+      // Own process group, so a timeout also stops the processes soffice starts.
+      const child = spawn(process.env.LIBREOFFICE_PATH || 'soffice', args, {
+        detached: !isWindows,
+        stdio: 'ignore'
+      });
+      const timer = setTimeout(() => {
+        try {
+          if (isWindows) child.kill();
+          else process.kill(-child.pid!, 'SIGKILL');
+        } catch {
+          // It exited just before the timeout.
+        }
+      }, Number(process.env.LIBREOFFICE_TIMEOUT_MS) || 60_000);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code, signal) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(`LibreOffice stopped with ${signal || code}`));
+      });
+    });
+  }
+
   // -------- Image conversions --------
   private async convertImage(buffer: Buffer, targetFormat: string) {
-    const fmt = targetFormat.toLowerCase();
+    const fmt = targetFormat;
     let instance = sharp(buffer);
+    const { format } = await instance.metadata().catch(() => ({ format: '' }));
+    if (!IMAGE_INPUTS.includes(format || '')) {
+      throw new BadRequestException('The file is not a supported image');
+    }
     if (fmt === 'jpeg' || fmt === 'jpg') {
       instance = instance.jpeg();
     } else if (fmt === 'png') {
@@ -239,7 +331,9 @@ export class ConvertService {
     } else {
       throw new BadRequestException('Unsupported image target format');
     }
-    const out = await instance.toBuffer();
+    const out = await instance.toBuffer().catch(() => {
+      throw new BadRequestException('The image could not be read');
+    });
     return { buffer: out };
   }
 
@@ -251,27 +345,17 @@ export class ConvertService {
   }
 
   // -------- TXT -> PDF via pdfkit --------
-  private async convertTextToPdf(
-    buffer: Buffer,
-    baseName: string
-  ): Promise<Buffer> {
+  private async convertTextToPdf(buffer: Buffer): Promise<Buffer> {
     const text = buffer.toString('utf8');
-    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'txtpdf-'));
-    const outPath = path.join(tmpDir, `${baseName}.pdf`);
-
-    await new Promise<void>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const doc = new PDFDocument();
-      const stream = fs.createWriteStream(outPath);
-      doc.pipe(stream);
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
       doc.fontSize(12).text(text, { width: 450, align: 'left' });
       doc.end();
-      stream.on('finish', () => resolve());
-      stream.on('error', (err: any) => reject(err));
     });
-
-    const outBuf = await fsp.readFile(outPath);
-    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    return outBuf;
   }
 
   // -------- Watermark helpers --------

@@ -23,14 +23,15 @@ import { useDropzone } from 'react-dropzone';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import confetti from 'canvas-confetti';
 
-const API_CONVERT_URL = 'http://localhost:5000/api/convert';
-const GRAPHQL_URL = 'http://localhost:5000/graphql';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5000';
+const API_CONVERT_URL = `${API_BASE_URL}/api/convert`;
+const GRAPHQL_URL = `${API_BASE_URL}/graphql`;
 
 const LOGIN_MUTATION = `
   mutation Login($input: LoginInput!) {
     login(input: $input) {
       accessToken
-      user { email }
+      user { email plan }
     }
   }
 `;
@@ -39,14 +40,14 @@ const REGISTER_MUTATION = `
   mutation Register($input: RegisterInput!) {
     register(input: $input) {
       accessToken
-      user { email }
+      user { email plan }
     }
   }
 `;
 
 const ME_QUERY = `
   query Me {
-    me { email }
+    me { email plan }
   }
 `;
 
@@ -134,6 +135,8 @@ export default function App() {
         if (json.data?.me) {
           setUser(json.data.me);
           localStorage.setItem('uc_user', JSON.stringify(json.data.me));
+        } else if (json.errors?.[0]?.extensions?.code === 'UNAUTHENTICATED') {
+          handleLogout();
         }
       } catch (e) {
         console.error('me error', e);
@@ -169,7 +172,10 @@ export default function App() {
         body: JSON.stringify({ query, variables })
       });
       const json = await res.json();
-      if (json.errors) throw new Error(json.errors[0].message);
+      if (json.errors) {
+        const { message, extensions } = json.errors[0];
+        throw new Error([extensions?.originalError?.message ?? message].flat().join(', '));
+      }
 
       const payload = authMode === 'register' ? json.data.register : json.data.login;
       setToken(payload.accessToken);
@@ -211,8 +217,8 @@ export default function App() {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('targetFormat', targetFormat);
-      // backend expects mode; always send "paid" for non-watermarked behavior
-      fd.append('mode', 'paid');
+      // free accounts get a watermark, the backend refuses "paid" for them
+      fd.append('mode', user?.plan === 'paid' ? 'paid' : 'free');
 
       const res = await fetch(API_CONVERT_URL, {
         method: 'POST',
@@ -221,8 +227,8 @@ export default function App() {
       });
 
       if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || 'Conversion failed');
+        const { message } = await res.json().catch(() => ({}));
+        throw new Error([message || 'Conversion failed'].flat().join(', '));
       }
 
       const blob = await res.blob();
@@ -299,7 +305,7 @@ export default function App() {
                   Universal File Converter
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  Simple · fast · watermark-free
+                  Simple · fast
                 </Typography>
               </Box>
             </Stack>
@@ -368,8 +374,8 @@ export default function App() {
                     Quick Convert
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Upload a file, choose the target format and convert. Clean output, no extra
-                    noise.
+                    Upload a file, choose the target format and convert. Free accounts get a small
+                    watermark.
                   </Typography>
                 </Box>
 

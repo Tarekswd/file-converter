@@ -1,7 +1,6 @@
-import { Controller, Post, UseGuards, Req } from '@nestjs/common';
+import { Body, Controller, Headers, HttpCode, Post, UseGuards, Req } from '@nestjs/common';
 import { BillingService } from './billing.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
-import { Request } from 'express';
 
 @Controller('api/billing')
 export class BillingController {
@@ -15,13 +14,10 @@ export class BillingController {
   }
 
   @Post('tap/webhook')
-  async tapWebhook(@Req() req: Request) {
-    const rawBody = req.body as Buffer;
-    const hashHeader = req.headers['hashstring'];
-
-    this.billing.verifyTapHash(rawBody, hashHeader);
-    const bodyJson = JSON.parse(rawBody.toString('utf8'));
-    await this.billing.processTapWebhookBody(bodyJson);
+  @HttpCode(200)
+  async tapWebhook(@Body() body: any, @Headers('hashstring') hash?: string) {
+    this.billing.verifyTapHash(body, hash);
+    await this.billing.processTapWebhookBody(body);
 
     return { received: true };
   }

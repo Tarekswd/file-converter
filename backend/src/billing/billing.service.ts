@@ -3,9 +3,11 @@ import {
   BadRequestException,
   UnauthorizedException
 } from '@nestjs/common';
-import fetch from 'node-fetch';
 import * as crypto from 'crypto';
 import { UsersService } from '../users/users.service';
+
+// Tap signs amounts with the currency's own number of decimals.
+const THREE_DECIMAL_CURRENCIES = ['BHD', 'JOD', 'KWD', 'OMR'];
 
 @Injectable()
 export class BillingService {
@@ -91,14 +93,24 @@ export class BillingService {
     return url;
   }
 
-  verifyTapHash(rawBody: Buffer, receivedHash?: string | string[]): void {
-    if (!receivedHash || typeof receivedHash !== 'string') {
+  // https://developers.tap.company/docs/webhook: Tap signs these fields, not the raw body
+  verifyTapHash(body: any, receivedHash?: string): void {
+    if (!receivedHash) {
       throw new UnauthorizedException('Missing Tap hashstring header');
     }
 
+    const decimals = THREE_DECIMAL_CURRENCIES.includes(body?.currency) ? 3 : 2;
+    const signed =
+      `x_id${body?.id}` +
+      `x_amount${Number(body?.amount).toFixed(decimals)}` +
+      `x_currency${body?.currency}` +
+      `x_gateway_reference${body?.reference?.gateway ?? ''}` +
+      `x_payment_reference${body?.reference?.payment ?? ''}` +
+      `x_status${body?.status}` +
+      `x_created${body?.transaction?.created ?? ''}`;
     const computed = crypto
       .createHmac('sha256', this.tapSecretKey)
-      .update(rawBody)
+      .update(signed)
       .digest('hex');
 
     const a = Buffer.from(computed, 'utf8');
@@ -125,7 +137,8 @@ export class BillingService {
       return;
     }
 
-    if (status === 'CAPTURED' || status === 'AUTHORIZED') {
+    // AUTHORIZED only holds the money, so it does not unlock the plan.
+    if (status === 'CAPTURED') {
       await this.users.updatePlan(userId, 'paid');
       console.log(`User ${userId} upgraded to paid via Tap.`);
     } else {

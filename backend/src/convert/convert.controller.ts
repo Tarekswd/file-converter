@@ -6,14 +6,15 @@ import {
   UseGuards,
   UseInterceptors,
   Res,
-  BadRequestException
+  ForbiddenException,
+  ValidationPipe
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ConvertService } from './convert.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
-import { PlanGuard } from '../common/guards/plan.guard';
+import { ConvertInput } from './dto/convert.input';
 import { CurrentUser } from '../common/decorators/user.decorator';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { Observable } from 'rxjs';
 import { tap, mapTo } from 'rxjs/operators';
 
@@ -22,7 +23,7 @@ export class ConvertController {
   constructor(private readonly convert: ConvertService) {}
 
   @Post('convert')
-  @UseGuards(JwtAuthGuard, PlanGuard)
+  @UseGuards(JwtAuthGuard)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 20 * 1024 * 1024 }
@@ -30,23 +31,20 @@ export class ConvertController {
   )
   convertFile(
     @UploadedFile() file: Express.Multer.File,
-    @Body('targetFormat') targetFormat: string,
-    @Body('mode') mode: string,
+    @Body(ValidationPipe) { targetFormat, mode = 'free' }: ConvertInput,
     @CurrentUser() user: any,
     @Res() res: Response
   ): Observable<void> {
-    if (!targetFormat) {
-      throw new BadRequestException('targetFormat is required');
+    // Checked here because guards run before the multipart body is parsed.
+    if (mode === 'paid' && user.plan !== 'paid') {
+      throw new ForbiddenException('Paid plan required to use paid mode');
     }
 
     return this.convert
-      .convertFile$(file, targetFormat, mode || 'free', user?.userId)
+      .convertFile$(file, targetFormat, mode, user.userId)
       .pipe(
         tap(({ buffer, mimeType, filename }) => {
-          res.set({
-            'Content-Type': mimeType,
-            'Content-Disposition': `attachment; filename="${filename}"`
-          });
+          res.attachment(filename).type(mimeType);
           res.send(buffer);
         }),
         mapTo(undefined)

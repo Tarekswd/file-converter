@@ -1,42 +1,26 @@
-version: "3.9"
-
 services:
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: npm run start:dev
-    ports:
-      - "5000:5000"
-    volumes:
-      - ./backend/src:/app/src
-      - /app/node_modules
+    build: ./backend
+    init: true
     env_file:
       - ./backend/.env
     environment:
-      DB_HOST: postgres         
+      DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: postgres
-      DB_PASSWORD: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
       DB_NAME: converterdb
+      PORT: 5000
+      TRUST_PROXY: 1
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    command: npm run dev -- --host 0.0.0.0 --port 5173
+    build: ./frontend
     ports:
-      - "5173:5173"
-    volumes:
-      - ./frontend/src:/app/src
-      - ./frontend/public:/app/public
-      - ./frontend/index.html:/app/index.html
-      - /app/node_modules
-    env_file:
-      - ./frontend/.env
+      - "5173:8080"
     depends_on:
       - backend
     restart: unless-stopped
@@ -46,22 +30,27 @@ services:
     container_name: postgres_dev
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
       POSTGRES_DB: converterdb
+    # 127.0.0.1 keeps the database and pgAdmin reachable from this machine only.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d converterdb"]
+      interval: 5s
+      retries: 10
     restart: unless-stopped
 
   pgadmin:
     image: dpage/pgadmin4
     container_name: pgadmin_dev
     environment:
-      PGADMIN_DEFAULT_EMAIL: tarek.ahmadieh2006@gmail.com
-      PGADMIN_DEFAULT_PASSWORD: tarek2006u
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?set it in .env}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?set it in .env}
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     depends_on:
       - postgres
     restart: unless-stopped
